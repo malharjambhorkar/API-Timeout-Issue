@@ -1,6 +1,31 @@
 # API Timeout & Resilience Tester
 
-A polished local demonstration tool for observing how an asynchronous HTTP client responds to transient external API failures. It includes a deliberately flaky API, real `httpx` timeouts and retry logic, structured per-attempt logs, configurable exponential backoff/jitter, `Retry-After`, and fallback data.
+A local, production-style demonstration tool that makes transient API failures visible and understandable. Configure a request, deliberately reproduce failures, and inspect each timeout, retry decision, backoff period, final result, and fallback response.
+
+![API Timeout & Resilience Tester dashboard](images/resilience-tester-dashboard.png)
+
+*Dashboard showing the request configuration, scenario controls, final result, and per-attempt resilience logs.*
+
+## Features
+
+- Configurable target API URL, JSON payload, timeout, retry count, initial/max backoff, jitter, and fallback JSON.
+- Intentionally unreliable mock endpoint at `POST /mock-api/data`.
+- Deterministic failure modes: success, 400, 401, 403, 404, 422, 429, 500, 502, 503, 504, and timeout.
+- Sequence mode for repeatable demonstrations, for example `503,503,200` and `429,500,503,200`.
+- Seedable random failure mode for reproducible tests.
+- Real asynchronous `httpx` timeout handling; requests cannot hang indefinitely.
+- Explicit retry classification: retries 429, 500, 502, 503, 504, timeout, and network errors; stops immediately for non-retryable 4xx failures.
+- Bounded exponential backoff using `initial_backoff × 2^(retry_number - 1)`.
+- Optional ±20% jitter, which can be disabled for deterministic behavior.
+- `Retry-After` support: numeric 429 headers take precedence over normal backoff and remain capped by the configured maximum.
+- Fallback responses returned only after retryable attempts are exhausted.
+- Unique request ID shared by all attempts in one operation.
+- Structured server logs and UI attempt logs containing status/error, retryability, action, elapsed time, and backoff duration.
+- Final result summary: status, attempts, retries used, duration, HTTP status, fallback use, and response body.
+- Predefined UI scenarios for success, retry then success, rate limit, timeout, retries exhausted, fallback, and immediate non-retryable failure.
+- Responsive, accessible vanilla HTML/CSS/JavaScript frontend with semantic labels, visible focus states, keyboard-accessible controls, and live status regions.
+- Request validation for URL format, timeout range, retry range, backoff range, mock settings, and JSON input.
+- FastAPI health endpoint, Dockerfile, single-command startup script, and automated pytest suite.
 
 ## Architecture
 
@@ -20,24 +45,32 @@ pip install -r requirements.txt
 python run.py
 ```
 
-Open `http://localhost:8000`. Run tests with `pytest -v`.
+Open [http://localhost:8000](http://localhost:8000). Run automated tests with:
 
-## Demonstrations
+```bash
+pytest -v
+```
 
-Use the scenario buttons for `200`, `503,200`, `429,200`, `timeout,200`, persistent `503` exhaustion with fallback, and immediate `400` failure. Sequence mode is deterministic: `503,503,200` maps one outcome to each attempt. Random mode supports a seed internally for reproducible automated tests.
+## Demonstration scenarios
 
-`max_retries=3` means one initial request plus three retries: at most four requests. Retryable failures are timeout/network errors and HTTP 429, 500, 502, 503, and 504. HTTP 400, 401, 403, 404, 405, and 422 stop immediately. The backoff is `initial_backoff * 2^(retry_number - 1)`, capped at `max_backoff`; jitter is ±20%. For 429 the server's numeric `Retry-After` overrides ordinary backoff, still capped by `max_backoff`.
+| Scenario | Expected behavior |
+| --- | --- |
+| `200` | One attempt; success; no retry. |
+| `503,200` | Retry after backoff, then success on attempt 2. |
+| `429,200` | Uses `Retry-After`, then succeeds. |
+| `timeout,200` | Detects a timeout, retries, then succeeds. |
+| `503,503,503,503` | Four total attempts when `max_retries=3`; retries are exhausted. |
+| Persistent 503 + fallback | Returns configured fallback after exhaustion. |
+| `400` | One request only; no retry; final error. |
 
-Fallback JSON is returned only after retryable attempts have been exhausted. Payload contents are not emitted by the application logger; each operation receives a request ID and every attempt records status/error, classification, decision and waiting duration.
+`max_retries=3` means one initial attempt plus three retry attempts: a maximum of four HTTP requests.
 
 ## Endpoints
 
-- `GET /health` → `{"status":"healthy"}`
-- `POST /mock-api/data` — the deterministic unreliable service; mock settings are added by `/api/test`.
-- `POST /api/test` — accepts URL, payload, timeout, retry/backoff configuration, optional fallback, and mock configuration. The response includes final status, attempts, retries, duration, HTTP status, request ID, logs, and response/fallback.
+- `GET /health` returns `{"status":"healthy"}`.
+- `POST /mock-api/data` is the intentionally flaky external-service simulator.
+- `POST /api/test` executes a resilient request and returns final status, attempts, retries, duration, final HTTP status, request ID, logs, and response or fallback data.
 
-Safety limits reject invalid URLs, timeouts outside 0–30 seconds, retries above 8, oversized configuration values and malformed JSON at the API/UI boundary. The tester is intended for local development; do not point it at untrusted or sensitive services.
+## Safety and troubleshooting
 
-## Troubleshooting
-
-If port 8000 is in use, stop the process using it or run Uvicorn on a different port. A connection-refused/DNS target is classified as a retryable network error. ASGI test transports do not themselves enforce real socket read timeouts; the application runtime uses `httpx.Timeout` and the mock timeout scenario is exercised when running the server normally.
+The API validates URLs and configuration values, limits timeouts to 30 seconds and retries to 8, and avoids logging payload contents. This is a local debugging tool; do not aim it at sensitive or untrusted services. If port 8000 is occupied, stop the process using it or run Uvicorn on another port. Connection-refused and DNS failures are classified as retryable network errors.
